@@ -80,6 +80,13 @@ internal sealed class Mpv : IDisposable
         SetOption("idle", "yes");
         SetOption("keep-open", "yes");
 
+        // Media keys and the Windows media flyout are handled by Slate itself (MediaControls.cs),
+        // so mpv's built-in version is switched off to avoid both reacting to the same key.
+        SetOption("media-controls", "no");
+        // Opening one file fills the playlist with the other files of the same kind in its folder,
+        // so Next/Previous (keys, flyout, N/P) move through the folder.
+        SetOption("autocreate-playlist", "same");
+
         // We own the UI: no on-screen controller, no stock key bindings.
         SetOption("osc", "no");
         SetOption("input-default-bindings", "no");

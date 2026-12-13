@@ -24,6 +24,12 @@ internal sealed class MainForm : Form
         PGDWN          script-message slate next
         PGUP           script-message slate prev
         BS             script-message slate restart
+        PLAYPAUSE      script-message slate media PlayPause
+        PLAY           script-message slate media Play
+        PAUSE          script-message slate media Pause
+        STOP           script-message slate media Stop
+        NEXT           script-message slate media Next
+        PREV           script-message slate media Previous
         LEFT           seek -5
         RIGHT          seek 5
         Shift+LEFT     seek -30
@@ -70,6 +76,13 @@ internal sealed class MainForm : Form
     private double _resumePos, _resumeDur;
     private bool _resumeHaveTime;
     private string? _pendingResumeMessage;
+
+    // Windows media controls (keyboard media keys, media flyout).
+    private MediaControls? _media;
+    private string? _mediaTitle;
+    private double _lastTimelinePosition = double.NegativeInfinity;
+    private string? _lastMediaKind;
+    private long _lastMediaTick;
 
     private readonly string? _startFile;
     private Mpv? _mpv;
@@ -195,6 +208,11 @@ internal sealed class MainForm : Form
         _mpv.Observe("path", MpvFormat.String);
 
         _mpv.SetProperty("volume", _settings.Volume.ToString("0", CultureInfo.InvariantCulture));
+        ApplyAutoPlayNext();
+
+        _media = new MediaControls(Handle);
+        _media.CommandReceived += command => Post(() => HandleMediaCommand(command));
+        _media.SeekRequested += seconds => Post(() => Seek(seconds, "absolute+exact"));
 
         _mpv.Command("define-section", "slate", Bindings, "default");
         _mpv.Command("enable-section", "slate");
@@ -210,6 +228,8 @@ internal sealed class MainForm : Form
         _hoverTip.Hide();
         SaveProgress();
         _settings.Save();
+        _media?.Dispose();
+        _media = null;
         _mpv?.Dispose();
         _mpv = null;
         base.OnFormClosing(e);
@@ -240,6 +260,11 @@ internal sealed class MainForm : Form
                 }
                 _position = value as double? ?? 0;
                 _seek.Value = _position;
+                if (!_idle && Math.Abs(_position - _lastTimelinePosition) >= 5)
+                {
+                    _media?.UpdateTimeline(_position, _duration);
+                    _lastTimelinePosition = _position;
+                }
                 UpdateTime();
                 break;
             case "duration":
@@ -251,6 +276,7 @@ internal sealed class MainForm : Form
             case "pause":
                 _paused = value is true;
                 _play.Glyph = _paused ? Glyphs.Play : Glyphs.Pause;
+                UpdateMediaControls();
                 break;
             case "volume":
                 if (value is double v) _settings.Volume = v;
@@ -260,11 +286,14 @@ internal sealed class MainForm : Form
                 _mute.Glyph = value is true ? Glyphs.Mute : Glyphs.Volume;
                 break;
             case "media-title":
-                Text = value is string title && title.Length > 0 && !_idle ? $"{title} — Slate" : "Slate";
+                _mediaTitle = value as string;
+                Text = value is string title && title.Length > 0 && !_idle ? $"{title} - Slate" : "Slate";
+                UpdateMediaControls();
                 break;
             case "idle-active":
                 _idle = value is true;
                 ShowHint(_idle);
+                UpdateMediaControls();
                 if (_idle)
                 {
                     Text = "Slate";
@@ -306,6 +335,9 @@ internal sealed class MainForm : Form
             case "next": PlayAdjacent(+1); break;
             case "prev": PlayAdjacent(-1); break;
             case "restart": Restart(); break;
+            case "media":
+                if (args.Length > 2 && Enum.TryParse(args[2], out MediaCommand command)) HandleMediaCommand(command);
+                break;
         }
     }
 
@@ -344,6 +376,12 @@ internal sealed class MainForm : Form
         if (sibling != null) LoadFile(sibling);
         else if (!quiet) _mpv.Command("show-text", direction > 0 ? "No next file" : "No previous file", "1500");
     }
+
+    /// <summary>
+    /// "yes" lets mpv move on to the next playlist item when a file ends; "always" stops on the last frame.
+    /// </summary>
+    private void ApplyAutoPlayNext() =>
+        _mpv?.SetProperty("keep-open", _settings.AutoPlayNext ? "yes" : "always");
 
     private void Restart()
     {
@@ -412,6 +450,7 @@ internal sealed class MainForm : Form
 
     private void Seek(double seconds, string mode)
     {
+        _lastTimelinePosition = double.NegativeInfinity;   // refresh the flyout's progress bar
         _position = seconds;
         UpdateTime();
         _mpv?.Command("seek", seconds.ToString("0.###", CultureInfo.InvariantCulture), mode);
@@ -522,6 +561,7 @@ internal sealed class MainForm : Form
         {
             _settings.AutoPlayNext = !_settings.AutoPlayNext;
             _settings.Save();
+            ApplyAutoPlayNext();
         }, isChecked: _settings.AutoPlayNext);
         BuildWindowsMenu(items);
         items.Add(new ToolStripSeparator());
@@ -718,6 +758,20 @@ internal sealed class MainForm : Form
         // App-level shortcuts are handled here directly, so they never depend on mpv.
         switch (keyData)
         {
+            // Keyboard media keys while Slate is the active window always control Slate,
+            // even if another app (e.g. a browser) played media more recently.
+            case Keys.MediaPlayPause:
+                HandleMediaCommand(MediaCommand.PlayPause);
+                return true;
+            case Keys.MediaNextTrack:
+                HandleMediaCommand(MediaCommand.Next);
+                return true;
+            case Keys.MediaPreviousTrack:
+                HandleMediaCommand(MediaCommand.Previous);
+                return true;
+            case Keys.MediaStop:
+                HandleMediaCommand(MediaCommand.Stop);
+                return true;
             case Keys.O:
             case Keys.Control | Keys.O:
                 OpenDialog();
@@ -743,6 +797,78 @@ internal sealed class MainForm : Form
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    // Media keys can also arrive as WM_APPCOMMAND (including from the video surface).
+    // Handling it here stops Windows passing the key on to another app's media session.
+    private const int WM_APPCOMMAND = 0x0319;
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_APPCOMMAND)
+        {
+            int appCommand = (int)(((long)m.LParam >> 16) & 0x0FFF);
+            MediaCommand? command = appCommand switch
+            {
+                14 => MediaCommand.PlayPause,   // APPCOMMAND_MEDIA_PLAY_PAUSE
+                46 => MediaCommand.Play,        // APPCOMMAND_MEDIA_PLAY
+                47 => MediaCommand.Pause,       // APPCOMMAND_MEDIA_PAUSE
+                13 => MediaCommand.Stop,        // APPCOMMAND_MEDIA_STOP
+                11 => MediaCommand.Next,        // APPCOMMAND_MEDIA_NEXTTRACK
+                12 => MediaCommand.Previous,    // APPCOMMAND_MEDIA_PREVIOUSTRACK
+                _ => null,
+            };
+            if (command is MediaCommand c)
+            {
+                HandleMediaCommand(c);
+                m.Result = (IntPtr)1;
+                return;
+            }
+        }
+        base.WndProc(ref m);
+    }
+
+    /// <summary>
+    /// The single place every media key ends up, however it arrived (Windows media controls,
+    /// the Slate window or the video surface). One key press can arrive by more than one route,
+    /// so a repeat of the same kind of command within 400 ms is ignored.
+    /// </summary>
+    private void HandleMediaCommand(MediaCommand command)
+    {
+        if (_mpv == null || _idle) return;
+
+        string kind = command is MediaCommand.PlayPause or MediaCommand.Play or MediaCommand.Pause
+            ? "play-pause" : command.ToString();
+        long now = Environment.TickCount64;
+        if (kind == _lastMediaKind && now - _lastMediaTick < 400) return;
+        _lastMediaKind = kind;
+        _lastMediaTick = now;
+
+        switch (command)
+        {
+            case MediaCommand.PlayPause:
+                TogglePlay();
+                break;
+            case MediaCommand.Play:
+                if (_paused || _eof) TogglePlay();
+                break;
+            case MediaCommand.Pause:
+            case MediaCommand.Stop:
+                _mpv.SetProperty("pause", "yes");
+                break;
+            case MediaCommand.Next:
+                PlayAdjacent(+1);
+                break;
+            case MediaCommand.Previous:
+                PlayAdjacent(-1);
+                break;
+        }
+    }
+
+    private void UpdateMediaControls()
+    {
+        _media?.Update(_idle, _paused, _mediaTitle);
+        if (!_idle) _media?.UpdateTimeline(_position, _duration);
     }
 
     private static string? ToMpvKey(Keys keyData)

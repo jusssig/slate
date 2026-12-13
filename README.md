@@ -35,6 +35,7 @@ Slate needs 64-bit Windows 10 or 11.
 - **Reliable resume.** See above for how it works.
 - **Plays the next file automatically.** You can turn this off from the right-click menu.
 - **Dark interface throughout**, including a title bar that matches the app on Windows 11.
+- **Keyboard media keys work**, with play/pause, next and previous even when Slate isn't the active window. It also appears in the Windows media flyout with the title and a seek bar.
 - **Clean fullscreen.** The controls float over the video and fade away when you stop moving the mouse.
 - **Right-click menu** for audio tracks, subtitles (including loading external files), speed, aspect ratio, screenshots and always-on-top.
 - **One window.** Opening another file from Explorer plays it in the window you already have.
@@ -90,6 +91,7 @@ This creates the portable zip and, if [Inno Setup 6](https://jrsoftware.org/isin
 | `Controls.cs` | Custom-drawn buttons, sliders, the menu theme and floating windows |
 | `Storage.cs` | Settings and resume positions (`%APPDATA%\Slate`) |
 | `WindowsIntegration.cs` | Single-window mode, file associations, next file in folder |
+| `MediaControls.cs` | Keyboard media keys and the Windows media flyout |
 
 ## Contributing
 
