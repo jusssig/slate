@@ -1,0 +1,14 @@
+
+# Release output
+publish/
+dist/
+
+# Build output
+bin/
+obj/
+
+# libmpv is downloaded separately (see README); too big for GitHub
+libmpv-2.dll
+libmpv.dll.a
+include/
+*.7z

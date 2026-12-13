@@ -1,0 +1,12 @@
+Slate uses the following open-source software.
+
+mpv / libmpv (libmpv-2.dll)
+  https://mpv.io  -  source: https://github.com/mpv-player/mpv
+  Licensed under the GNU GPL v2 or later, or the GNU LGPL v2.1 or later, depending on the build.
+
+FFmpeg (built into libmpv-2.dll)
+  https://ffmpeg.org  -  source: https://ffmpeg.org/download.html
+  Licensed under the GNU LGPL v2.1 or later, or the GNU GPL, depending on the build.
+
+The libmpv build included here comes from https://github.com/zhongfly/mpv-winbuild,
+which publishes its build scripts and the exact source versions used.
