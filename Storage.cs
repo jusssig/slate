@@ -21,6 +21,7 @@ internal static class AppPaths
 internal sealed class AppSettings
 {
     public bool AutoPlayNext { get; set; } = true;
+    public bool ShowFrame { get; set; } = true;
     public double Volume { get; set; } = 100;
 
     private static string FilePath => Path.Combine(AppPaths.Dir, "settings.json");

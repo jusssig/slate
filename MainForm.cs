@@ -8,16 +8,12 @@ internal sealed class MainForm : Form
     // Playback commands run directly in mpv; UI actions come back to us as "script-message slate ...".
     private const string Bindings = """
         SPACE          script-message slate play-pause
-        MBTN_LEFT_DBL  script-message slate fullscreen
         f              script-message slate fullscreen
         ENTER          script-message slate fullscreen
         Alt+ENTER      script-message slate fullscreen
         ESC            script-message slate exit-fullscreen
         o              script-message slate open
         Ctrl+o         script-message slate open
-        MOUSE_MOVE     script-message slate activity
-        MBTN_LEFT      script-message slate click
-        MBTN_RIGHT     script-message slate menu
         s              screenshot
         n              script-message slate next
         p              script-message slate prev
@@ -95,6 +91,7 @@ internal sealed class MainForm : Form
     private bool _fullscreen;
     private FormWindowState _prevState;
     private Rectangle _prevBounds;
+    private int _barHeight;
 
     public MainForm(string? startFile)
     {
@@ -128,7 +125,15 @@ internal sealed class MainForm : Form
         _bar.Resize += (_, _) => LayoutBar();
         Controls.Add(_video);
         Controls.Add(_bar);
-        _bar.Height = LogicalToDeviceUnits(68);
+        _barHeight = LogicalToDeviceUnits(68);
+        _bar.Height = _barHeight;
+
+        // Mouse over the video (see "mouse on the video").
+        _video.MouseDown += OnVideoMouseDown;
+        _video.MouseMove += OnVideoMouseMove;
+        _video.MouseUp += (_, e) => { if (e.Button == MouseButtons.Right) ShowMenu(); };
+        _video.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) ToggleFullscreen(); };
+        _video.MouseLeave += (_, _) => ShowCursor();
 
         _tips.SetToolTip(_play, "Play / Pause (Space)");
         _tips.SetToolTip(_mute, "Mute (M)");
@@ -232,6 +237,9 @@ internal sealed class MainForm : Form
         _mpv.Command("define-section", "slate", Bindings, "default");
         _mpv.Command("enable-section", "slate");
 
+        // Start frameless if that's how Slate was last used.
+        ApplyWindowChrome();
+
         if (!string.IsNullOrWhiteSpace(_startFile))
             LoadFile(_startFile);
     }
@@ -240,6 +248,7 @@ internal sealed class MainForm : Form
     {
         _hideTimer.Stop();
         _saveTimer.Stop();
+        ShowCursor();
         _hoverTip.Hide();
         SaveProgress();
         _settings.Save();
@@ -538,7 +547,32 @@ internal sealed class MainForm : Form
         return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t:mm\\:ss}" : $"{(int)t.TotalMinutes}:{t:ss}";
     }
 
-    // ---------- fullscreen & auto-hiding controls ----------
+    // ---------- window modes: framed, frameless, fullscreen ----------
+    //
+    // mpv deliberately ignores mouse input when it's embedded, so every click, double-click,
+    // right-click and movement over the video arrives at _video (our panel) and is handled here.
+
+    private const int WM_NCCALCSIZE = 0x0083;
+    private const int WM_NCLBUTTONDOWN = 0x00A1;
+    private const int HTCAPTION = 2;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    private bool _frameHidden;           // frameless window (when not fullscreen)
+    private bool IsFloatingBar => _fullscreen || _frameHidden;
+    private bool _cursorHidden;
+    private Point _mouseDownAt;
+    private Point _lastMousePosition;
 
     private void ToggleFullscreen()
     {
@@ -550,50 +584,217 @@ internal sealed class MainForm : Form
             WindowState = FormWindowState.Normal;
             FormBorderStyle = FormBorderStyle.None;
             Bounds = Screen.FromControl(this).Bounds;
-
-            // Move the control bar into a floating window over the bottom of the video.
-            int height = _bar.Height;
-            _bar.Parent = _overlay;
-            _bar.Dock = DockStyle.Fill;
-            _overlay.Bounds = new Rectangle(Bounds.Left, Bounds.Bottom - height, Bounds.Width, height);
-
-            _full.Glyph = Glyphs.ExitFullScreen;
-            ShowBarBriefly();
         }
         else
         {
-            _hideTimer.Stop();
-            _hoverTip.Hide();
-            _overlay.HideNow();
-
-            int height = _bar.Height;
-            _bar.Parent = this;
-            _bar.Dock = DockStyle.Bottom;
-            _bar.Height = height;
-
             FormBorderStyle = FormBorderStyle.Sizable;
             Bounds = _prevBounds;
             WindowState = _prevState;
-            _full.Glyph = Glyphs.FullScreen;
         }
+        _full.Glyph = _fullscreen ? Glyphs.ExitFullScreen : Glyphs.FullScreen;
+        ApplyWindowChrome();
     }
 
-    private void ShowBarBriefly()
+    /// <summary>B / right-click menu: show or hide the window frame. Remembered between sessions.</summary>
+    private void ToggleFrame()
     {
-        if (!_fullscreen) return;
-        _overlay.FadeIn();
+        _settings.ShowFrame = !_settings.ShowFrame;
+        _settings.Save();
+        ApplyWindowChrome();
+        if (!_fullscreen)
+            _mpv?.Command("show-text", _settings.ShowFrame ? "Window frame shown" : "Window frame hidden  ·  press B to show it", "1500");
+    }
+
+    /// <summary>Puts the frame and control bar into the right state for the current mode.</summary>
+    private void ApplyWindowChrome()
+    {
+        bool wasHidden = _frameHidden;
+        _frameHidden = !_settings.ShowFrame && !_fullscreen;
+
+        // Ask Windows to recalculate the frame (see WM_NCCALCSIZE in WndProc).
+        if (wasHidden != _frameHidden && IsHandleCreated)
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,
+                0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);   // NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED
+
+        if (IsFloatingBar)
+        {
+            // The control bar floats over the bottom of the video and fades away.
+            if (_bar.Parent != _overlay)
+            {
+                _bar.Parent = _overlay;
+                _bar.Dock = DockStyle.Fill;
+            }
+            PositionOverlay();
+        }
+        else if (_bar.Parent != this)
+        {
+            _hoverTip.Hide();
+            _overlay.HideNow();
+            _bar.Parent = this;
+            _bar.Dock = DockStyle.Bottom;
+            _bar.Height = _barHeight;
+        }
+
+        if (!_frameHidden) _video.Cursor = Cursors.Default;
+
+        // Fullscreen and frameless start with nothing but the picture; the controls appear
+        // when the mouse goes to the bottom of the video.
+        if (IsFloatingBar) _overlay.HideNow();
+        ShowBarBriefly(revealBar: !IsFloatingBar);
+    }
+
+    private void PositionOverlay()
+    {
+        if (!IsFloatingBar) return;
+        Rectangle client = RectangleToScreen(ClientRectangle);
+        _overlay.Bounds = new Rectangle(client.Left, client.Bottom - _barHeight, client.Width, _barHeight);
+    }
+
+    protected override void OnMove(EventArgs e)
+    {
+        base.OnMove(e);
+        PositionOverlay();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        PositionOverlay();
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        ShowCursor();
+    }
+
+    /// <summary>
+    /// Shows the mouse pointer (and, unless told not to, the floating controls),
+    /// then restarts the countdown that hides them again.
+    /// </summary>
+    private void ShowBarBriefly(bool revealBar = true)
+    {
+        ShowCursor();
+        if (IsFloatingBar && revealBar) _overlay.FadeIn();
         _hideTimer.Stop();
         _hideTimer.Start();
     }
 
     private void MaybeHideBar()
     {
-        bool overBar = _overlay.Visible && _overlay.Bounds.Contains(Cursor.Position);
+        bool overBar = IsFloatingBar
+            ? _overlay.Visible && _overlay.Bounds.Contains(Cursor.Position)
+            : _bar.RectangleToScreen(_bar.ClientRectangle).Contains(Cursor.Position);
         bool menuOpen = _menu?.Visible == true;
-        if (!_fullscreen || overBar || menuOpen || _seek.IsDragging || _volume.IsDragging) return;
-        _overlay.FadeOut();
-        _hoverTip.Hide();
+        if (overBar || menuOpen || _seek.IsDragging || _volume.IsDragging) return;
+
         _hideTimer.Stop();
+        if (IsFloatingBar)
+        {
+            _overlay.FadeOut();
+            _hoverTip.Hide();
+        }
+
+        // Hide the mouse pointer over the video while something is playing.
+        bool overVideo = _video.RectangleToScreen(_video.ClientRectangle).Contains(Cursor.Position);
+        if (overVideo && !_idle && ActiveForm == this) HideCursor();
+    }
+
+    private void HideCursor()
+    {
+        if (_cursorHidden) return;
+        Cursor.Hide();
+        _cursorHidden = true;
+    }
+
+    private void ShowCursor()
+    {
+        if (!_cursorHidden) return;
+        Cursor.Show();
+        _cursorHidden = false;
+    }
+
+    // ---------- mouse on the video ----------
+
+    private void OnVideoMouseDown(object? sender, MouseEventArgs e)
+    {
+        _menu?.Close();
+        if (e.Button != MouseButtons.Left) return;
+        _mouseDownAt = e.Location;
+
+        // Frameless: grabbing an edge resizes the window.
+        if (_frameHidden)
+        {
+            int edge = EdgeHitTest(e.Location);
+            if (edge != 0) StartWindowDrag(edge);
+        }
+    }
+
+    private void OnVideoMouseMove(object? sender, MouseEventArgs e)
+    {
+        // Windows sends repeat move messages when the pointer is shown or hidden; ignore those.
+        if (Cursor.Position == _lastMousePosition) return;
+        _lastMousePosition = Cursor.Position;
+
+        // In fullscreen and frameless mode the controls only come up when the mouse is near the
+        // bottom of the video, so nudging the mouse while watching just shows the pointer.
+        int zone = Math.Min(LogicalToDeviceUnits(160), _video.Height / 3);
+        bool nearBottom = e.Y >= _video.Height - zone;
+        ShowBarBriefly(revealBar: !IsFloatingBar || nearBottom);
+
+        if (!_frameHidden) return;
+        if (e.Button == MouseButtons.Left)
+        {
+            // Frameless: dragging the video moves the window (only once it really moves,
+            // so a double-click still goes fullscreen).
+            Size drag = SystemInformation.DragSize;
+            if (Math.Abs(e.X - _mouseDownAt.X) > drag.Width || Math.Abs(e.Y - _mouseDownAt.Y) > drag.Height)
+                StartWindowDrag(HTCAPTION);
+        }
+        else
+        {
+            _video.Cursor = EdgeCursor(EdgeHitTest(e.Location));
+        }
+    }
+
+    /// <summary>Hands the drag to Windows: HTCAPTION moves the window (with snapping), edges resize it.</summary>
+    private void StartWindowDrag(int hitTest)
+    {
+        ReleaseCapture();
+        SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)hitTest, IntPtr.Zero);
+    }
+
+    /// <summary>Which window edge (as a Windows hit-test code) the point is on, or 0.</summary>
+    private int EdgeHitTest(Point p)
+    {
+        if (WindowState == FormWindowState.Maximized) return 0;
+        int b = LogicalToDeviceUnits(8);
+        bool left = p.X < b, right = p.X >= _video.Width - b;
+        bool top = p.Y < b, bottom = p.Y >= _video.Height - b;
+        if (top && left) return 13;       // HTTOPLEFT
+        if (top && right) return 14;      // HTTOPRIGHT
+        if (bottom && left) return 16;    // HTBOTTOMLEFT
+        if (bottom && right) return 17;   // HTBOTTOMRIGHT
+        if (left) return 10;              // HTLEFT
+        if (right) return 11;             // HTRIGHT
+        if (top) return 12;               // HTTOP
+        if (bottom) return 15;            // HTBOTTOM
+        return 0;
+    }
+
+    private static Cursor EdgeCursor(int hitTest) => hitTest switch
+    {
+        10 or 11 => Cursors.SizeWE,
+        12 or 15 => Cursors.SizeNS,
+        13 or 17 => Cursors.SizeNWSE,
+        14 or 16 => Cursors.SizeNESW,
+        _ => Cursors.Default,
+    };
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        if (e.Delta != 0) _mpv?.Command("keypress", e.Delta > 0 ? "WHEEL_UP" : "WHEEL_DOWN");
     }
 
     // ---------- right-click menu ----------
@@ -627,6 +828,7 @@ internal sealed class MainForm : Form
         AddItem(items, "About Slate", ShowAbout);
         items.Add(new ToolStripSeparator());
         AddItem(items, "Always on top", () => TopMost = !TopMost, isChecked: TopMost);
+        AddItem(items, "Show window frame", ToggleFrame, shortcut: "B", isChecked: _settings.ShowFrame);
         AddItem(items, _fullscreen ? "Exit fullscreen" : "Fullscreen", ToggleFullscreen, shortcut: "F");
 
         menu.Closed += (_, _) =>
@@ -813,7 +1015,9 @@ internal sealed class MainForm : Form
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
-        _bar.Height = LogicalToDeviceUnits(68);
+        _barHeight = LogicalToDeviceUnits(68);
+        if (IsFloatingBar) PositionOverlay();
+        else _bar.Height = _barHeight;
         LayoutBar();
     }
 
@@ -853,6 +1057,9 @@ internal sealed class MainForm : Form
             case Keys.Escape:
                 if (_fullscreen) ToggleFullscreen();
                 return true;
+            case Keys.B:
+                ToggleFrame();
+                return true;
         }
 
         // Everything else is forwarded to mpv as a key press so the same bindings apply everywhere.
@@ -871,6 +1078,23 @@ internal sealed class MainForm : Form
 
     protected override void WndProc(ref Message m)
     {
+        // Frameless mode: the whole window is client area (keeps the shadow, snapping and rounded corners).
+        if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero && _frameHidden)
+        {
+            if (WindowState == FormWindowState.Maximized)
+            {
+                // A maximised window hangs over the screen edge by its frame; pull it back in.
+                int fx = GetSystemMetrics(32) + GetSystemMetrics(92);   // SM_CXFRAME + SM_CXPADDEDBORDER
+                int fy = GetSystemMetrics(33) + GetSystemMetrics(92);   // SM_CYFRAME + SM_CXPADDEDBORDER
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 0, System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 0) + fx);
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 4, System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 4) + fy);
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 8, System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 8) - fx);
+                System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 12, System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 12) - fy);
+            }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+
         if (m.Msg == WM_APPCOMMAND)
         {
             int appCommand = (int)(((long)m.LParam >> 16) & 0x0FFF);

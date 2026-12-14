@@ -37,6 +37,7 @@ Slate needs 64-bit Windows 10 or 11.
 - **Dark interface throughout**, including a title bar that matches the app on Windows 11.
 - **Keyboard media keys work**, with play/pause, next and previous even when Slate isn't the active window. It also appears in the Windows media flyout with the title and a seek bar.
 - **Clean fullscreen.** The controls float over the video and fade away when you stop moving the mouse.
+- **Frameless window mode.** Press B to hide the title bar for just the video in a window. Drag the video to move it, drag the edges to resize, and it remembers your choice.
 - **Right-click menu** for audio tracks, subtitles (including loading external files), speed, aspect ratio, screenshots and always-on-top.
 - **One window.** Opening another file from Explorer plays it in the window you already have.
 - **Light.** There's no library manager, no streaming service, no updater running in the background. It's just a player.
@@ -51,6 +52,7 @@ Slate needs 64-bit Windows 10 or 11.
 | M | Mute |
 | F, Enter, double-click | Fullscreen |
 | Esc | Exit fullscreen |
+| B | Show / hide the window frame |
 | O, Ctrl+O | Open file |
 | N / P, Page Down / Page Up | Next / previous file |
 | Backspace | Start the current file from the beginning |
