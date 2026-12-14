@@ -77,6 +77,10 @@ internal sealed class MainForm : Form
     private bool _resumeHaveTime;
     private string? _pendingResumeMessage;
 
+    private readonly Image? _logoImage;
+    private readonly ImageButton? _logo;
+    private readonly List<(double Time, string Title)> _chapters = new();
+
     // Windows media controls (keyboard media keys, media flyout).
     private MediaControls? _media;
     private string? _mediaTitle;
@@ -111,6 +115,16 @@ internal sealed class MainForm : Form
             Icon = new Icon(iconPath);
 
         _bar.Controls.AddRange([_seek, _play, _time, _mute, _volume, _open, _full]);
+
+        // Slate logo at the right of the control bar opens the About window.
+        _logoImage = AboutForm.LoadLogo();
+        if (_logoImage != null)
+        {
+            _logo = new ImageButton(_logoImage);
+            _bar.Controls.Add(_logo);
+            _tips.SetToolTip(_logo, "About Slate");
+            _logo.Click += (_, _) => ShowAbout();
+        }
         _bar.Resize += (_, _) => LayoutBar();
         Controls.Add(_video);
         Controls.Add(_bar);
@@ -206,6 +220,7 @@ internal sealed class MainForm : Form
         _mpv.Observe("idle-active", MpvFormat.Flag);
         _mpv.Observe("eof-reached", MpvFormat.Flag);
         _mpv.Observe("path", MpvFormat.String);
+        _mpv.Observe("chapter-list", MpvFormat.None);
 
         _mpv.SetProperty("volume", _settings.Volume.ToString("0", CultureInfo.InvariantCulture));
         ApplyAutoPlayNext();
@@ -290,12 +305,17 @@ internal sealed class MainForm : Form
                 Text = value is string title && title.Length > 0 && !_idle ? $"{title} - Slate" : "Slate";
                 UpdateMediaControls();
                 break;
+            case "chapter-list":
+                LoadChapters();
+                break;
             case "idle-active":
                 _idle = value is true;
                 ShowHint(_idle);
                 UpdateMediaControls();
                 if (_idle)
                 {
+                    _chapters.Clear();
+                    _seek.SetMarks([]);
                     Text = "Slate";
                     _position = _duration = 0;
                     _seek.Maximum = 0;
@@ -424,7 +444,47 @@ internal sealed class MainForm : Form
             return;
         }
         var anchor = new Point(Cursor.Position.X, _seek.PointToScreen(Point.Empty).Y);
-        _hoverTip.ShowAt(FormatTime(s), anchor);
+        string? chapter = ChapterAt(s);
+        _hoverTip.ShowAt(chapter == null ? FormatTime(s) : $"{FormatTime(s)}  ·  {chapter}", anchor);
+    }
+
+    // ---------- chapters ----------
+
+    private void LoadChapters()
+    {
+        _chapters.Clear();
+        if (_mpv != null)
+        {
+            int count = int.TryParse(_mpv.GetString("chapter-list/count"), out int n) ? n : 0;
+            for (int i = 0; i < count; i++)
+            {
+                double time = ParseDouble(_mpv.GetString($"chapter-list/{i}/time"), -1);
+                if (time < 0) continue;
+                string? title = _mpv.GetString($"chapter-list/{i}/title");
+                _chapters.Add((time, string.IsNullOrWhiteSpace(title) ? $"Chapter {i + 1}" : title.Trim()));
+            }
+        }
+        _seek.SetMarks(_chapters.Select(c => c.Time).ToArray());
+    }
+
+    /// <summary>Title of the chapter playing at the given time, if the file has chapters.</summary>
+    private string? ChapterAt(double seconds)
+    {
+        string? title = null;
+        foreach (var (time, name) in _chapters)
+        {
+            if (time > seconds) break;
+            title = name;
+        }
+        return title;
+    }
+
+    // ---------- about ----------
+
+    private void ShowAbout()
+    {
+        using var about = new AboutForm(_logoImage);
+        about.ShowDialog(this);
     }
 
     private void OpenDialog()
@@ -564,6 +624,7 @@ internal sealed class MainForm : Form
             ApplyAutoPlayNext();
         }, isChecked: _settings.AutoPlayNext);
         BuildWindowsMenu(items);
+        AddItem(items, "About Slate", ShowAbout);
         items.Add(new ToolStripSeparator());
         AddItem(items, "Always on top", () => TopMost = !TopMost, isChecked: TopMost);
         AddItem(items, _fullscreen ? "Exit fullscreen" : "Fullscreen", ToggleFullscreen, shortcut: "F");
@@ -735,6 +796,11 @@ internal sealed class MainForm : Form
         _time.Location = new Point(_play.Right + L(6), rowY + (button - _time.Height) / 2);
 
         int x = _bar.Width - pad - button;
+        if (_logo != null)
+        {
+            _logo.SetBounds(x, rowY, button, button);
+            x -= button + L(10);
+        }
         _full.SetBounds(x, rowY, button, button);
         x -= button + L(2);
         _open.SetBounds(x, rowY, button, button);

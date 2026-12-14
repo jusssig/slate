@@ -92,6 +92,7 @@ This creates the portable zip and, if [Inno Setup 6](https://jrsoftware.org/isin
 | `Storage.cs` | Settings and resume positions (`%APPDATA%\Slate`) |
 | `WindowsIntegration.cs` | Single-window mode, file associations, next file in folder |
 | `MediaControls.cs` | Keyboard media keys and the Windows media flyout |
+| `AboutForm.cs` | The About window |
 
 ## Contributing
 

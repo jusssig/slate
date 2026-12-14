@@ -14,6 +14,11 @@ internal static class Theme
     public static readonly Color Icon = Color.FromArgb(225, 225, 232);
     public static readonly Color Text = Color.FromArgb(160, 160, 170);
 
+    // Greens from the Slate logo: darker at rest, brighter on hover.
+    public static readonly Color Accent = Color.FromArgb(0x18, 0xBA, 0x90);
+    public static readonly Color AccentHover = Color.FromArgb(0x52, 0xEA, 0xB1);
+    public static readonly Color AccentLight = Color.FromArgb(0xAD, 0xFF, 0xDC);
+
     private static Font? _iconFont;
 
     /// <summary>Windows 11 icon font, falling back to the Windows 10 one.</summary>
@@ -84,9 +89,47 @@ internal sealed class IconButton : Control
             using var b = new SolidBrush(_down ? Theme.Pressed : Theme.Hover);
             g.FillEllipse(b, (Width - d) / 2f, (Height - d) / 2f, d, d);
         }
-        TextRenderer.DrawText(g, _glyph, Theme.IconFont, ClientRectangle, ForeColor,
+        TextRenderer.DrawText(g, _glyph, Theme.IconFont, ClientRectangle, _hover ? Theme.AccentHover : ForeColor,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
             TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+    }
+}
+
+/// <summary>Round, flat button showing a picture (used for the Slate logo).</summary>
+internal sealed class ImageButton : Control
+{
+    private readonly Image _image;
+    private bool _hover, _down;
+
+    public ImageButton(Image image)
+    {
+        _image = image;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                 ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        BackColor = Theme.Bar;
+        Cursor = Cursors.Hand;
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { _hover = _down = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.Clear(BackColor);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (_hover || _down)
+        {
+            int d = Math.Min(Width, Height) - 2;
+            using var b = new SolidBrush(_down ? Theme.Pressed : Theme.Hover);
+            g.FillEllipse(b, (Width - d) / 2f, (Height - d) / 2f, d, d);
+        }
+        int size = LogicalToDeviceUnits(18);
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.DrawImage(_image, (Width - size) / 2, (Height - size) / 2, size, size);
     }
 }
 
@@ -95,6 +138,7 @@ internal sealed class Slider : Control
 {
     private double _max = 1, _value;
     private bool _hover, _drag;
+    private double[] _marks = [];
 
     /// <summary>Raised continuously while the user drags.</summary>
     public event Action<double>? Scrubbing;
@@ -113,6 +157,13 @@ internal sealed class Slider : Control
     }
 
     public bool IsDragging => _drag;
+
+    /// <summary>Positions to mark on the track, e.g. chapter starts.</summary>
+    public void SetMarks(double[] marks)
+    {
+        _marks = marks;
+        Invalidate();
+    }
 
     [Browsable(false), DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public double Maximum
@@ -196,11 +247,23 @@ internal sealed class Slider : Control
             g.DrawLine(track, left, cy, right, cy);
 
         if (frac > 0)
-            using (var fill = new Pen(Theme.Fill, thickness) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            using (var fill = new Pen(active ? Theme.AccentHover : Theme.Accent, thickness) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 g.DrawLine(fill, left, cy, x, cy);
 
+        // Chapter marks: small gaps cut into the track.
+        if (_marks.Length > 0 && _max > 0)
+        {
+            using var gap = new Pen(BackColor, LogicalToDeviceUnits(2));
+            foreach (double m in _marks)
+            {
+                if (m <= 0 || m >= _max) continue;
+                float mx = left + (float)(m / _max) * (right - left);
+                g.DrawLine(gap, mx, cy - thickness, mx, cy + thickness);
+            }
+        }
+
         if (active)
-            using (var thumb = new SolidBrush(Theme.Fill))
+            using (var thumb = new SolidBrush(Theme.AccentLight))
                 g.FillEllipse(thumb, x - r, cy - r, r * 2, r * 2);
     }
 }
@@ -226,7 +289,7 @@ internal sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
 
     protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
     {
-        TextRenderer.DrawText(e.Graphics, "", CheckFont, e.ImageRectangle, Theme.Icon,
+        TextRenderer.DrawText(e.Graphics, "", CheckFont, e.ImageRectangle, Theme.AccentHover,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
     }
 
