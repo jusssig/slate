@@ -179,9 +179,29 @@ internal sealed class MainForm : Form
 
     private static int ColorRef(Color c) => c.R | (c.G << 8) | (c.B << 16);
 
+    // The window is kept invisible ("cloaked") until everything inside it has painted once,
+    // so you never see half-drawn white controls while Slate starts.
+    private const int DWMWA_CLOAK = 13;
+    private bool _revealed;
+
+    private void Reveal()
+    {
+        if (_revealed || !IsHandleCreated) return;
+        _revealed = true;
+        Refresh();   // paint the form and every control now
+        int off = 0;
+        DwmSetWindowAttribute(Handle, DWMWA_CLOAK, ref off, sizeof(int));
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+
+        if (!_revealed)
+        {
+            int cloak = 1;
+            DwmSetWindowAttribute(Handle, DWMWA_CLOAK, ref cloak, sizeof(int));
+        }
 
         int on = 1;
         if (DwmSetWindowAttribute(Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref on, sizeof(int)) != 0)
@@ -200,12 +220,17 @@ internal sealed class MainForm : Form
     {
         base.OnShown(e);
         LayoutBar();
+
+        // Runs once startup below has finished: paint everything, then make the window visible.
+        BeginInvoke(Reveal);
+
         try
         {
             _mpv = new Mpv(_video.Handle);
         }
         catch (Exception ex)
         {
+            Reveal();
             MessageBox.Show(this, "Couldn't start mpv:\n\n" + ex.Message, "Slate",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
             Close();
