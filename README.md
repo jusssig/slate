@@ -37,6 +37,7 @@ Slate needs 64-bit Windows 10 or 11.
 - **Dark interface throughout**, including a title bar that matches the app on Windows 11.
 - **Keyboard media keys work**, with play/pause, next and previous even when Slate isn't the active window. It also appears in the Windows media flyout with the title and a seek bar.
 - **Clean fullscreen.** The controls float over the video and fade away when you stop moving the mouse.
+- **Seek bar previews.** Hover over the seek bar to see a preview frame, the time and the chapter name. Turn previews off from the right-click menu.
 - **Frameless window mode.** Press B to hide the title bar for just the video in a window. Drag the video to move it, drag the edges to resize, and it remembers your choice.
 - **Right-click menu** for audio tracks, subtitles (including loading external files), speed, aspect ratio, screenshots and always-on-top.
 - **One window.** Opening another file from Explorer plays it in the window you already have.
@@ -57,8 +58,9 @@ Slate needs 64-bit Windows 10 or 11.
 | N / P, Page Down / Page Up | Next / previous file |
 | Backspace | Start the current file from the beginning |
 | . / , | Step one frame forward / back |
+| S | Subtitles on / off |
 | C / A | Cycle subtitle / audio track |
-| S | Screenshot (saved to `Pictures\Slate`) |
+| Shift+S | Screenshot (saved to `Pictures\Slate`) |
 | Right-click | Menu |
 
 You can also drag files onto the window. If you drop several files, they're added as a playlist.
@@ -95,6 +97,7 @@ This creates the portable zip and, if [Inno Setup 6](https://jrsoftware.org/isin
 | `WindowsIntegration.cs` | Single-window mode, file associations, next file in folder |
 | `MediaControls.cs` | Keyboard media keys and the Windows media flyout |
 | `AboutForm.cs` | The About window |
+| `Thumbnails.cs` | Seek bar preview frames |
 
 ## Contributing
 

@@ -13,6 +13,8 @@ internal static class MpvNative
     [DllImport(Lib)] public static extern IntPtr mpv_error_string(int error);
     [DllImport(Lib)] public static extern IntPtr mpv_wait_event(IntPtr ctx, double timeout);
     [DllImport(Lib)] public static extern int mpv_command(IntPtr ctx, IntPtr[] args);
+    [DllImport(Lib)] public static extern int mpv_command_ret(IntPtr ctx, IntPtr[] args, IntPtr result);
+    [DllImport(Lib)] public static extern void mpv_free_node_contents(IntPtr node);
 
     [DllImport(Lib)]
     public static extern int mpv_set_option_string(IntPtr ctx,

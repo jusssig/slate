@@ -14,7 +14,8 @@ internal sealed class MainForm : Form
         ESC            script-message slate exit-fullscreen
         o              script-message slate open
         Ctrl+o         script-message slate open
-        s              screenshot
+        s              script-message slate toggle-subs
+        S              screenshot
         n              script-message slate next
         p              script-message slate prev
         PGDWN          script-message slate next
@@ -76,6 +77,12 @@ internal sealed class MainForm : Form
     private readonly Image? _logoImage;
     private readonly ImageButton? _logo;
     private readonly List<(double Time, string Title)> _chapters = new();
+
+    // Seek-bar preview frames (see Thumbnails.cs).
+    private readonly ThumbnailProvider _thumbs = new();
+    private string? _previewPath;
+    private Bitmap? _hoverImage;
+    private double _hoverSeconds = -1;
 
     // Windows media controls (keyboard media keys, media flyout).
     private MediaControls? _media;
@@ -154,6 +161,7 @@ internal sealed class MainForm : Form
         _overlay.Owner = this;
         _hoverTip.Owner = this;
         _seek.Hovering += OnSeekHover;
+        _thumbs.FrameReady += (path, _, frame) => Post(() => OnPreviewFrame(path, frame));
 
         // Save the playback position regularly, so even a crash loses at most 15 seconds.
         _saveTimer.Tick += (_, _) => SaveProgress();
@@ -278,6 +286,7 @@ internal sealed class MainForm : Form
         SaveProgress();
         _settings.Save();
         _media?.Dispose();
+        _thumbs.Dispose();
         _media = null;
         _mpv?.Dispose();
         _mpv = null;
@@ -369,6 +378,11 @@ internal sealed class MainForm : Form
                     _resumePath = newPath;
                     _resumePos = _resumeDur = 0;
                     _resumeHaveTime = false;
+
+                    // Previews only work for files on this PC.
+                    _previewPath = newPath != null && File.Exists(newPath) ? Path.GetFullPath(newPath) : null;
+                    _thumbs.SetFile(_previewPath);
+                    _hoverImage = null;
                 }
                 break;
         }
@@ -389,6 +403,7 @@ internal sealed class MainForm : Form
             case "next": PlayAdjacent(+1); break;
             case "prev": PlayAdjacent(-1); break;
             case "restart": Restart(); break;
+            case "toggle-subs": ToggleSubtitles(); break;
             case "media":
                 if (args.Length > 2 && Enum.TryParse(args[2], out MediaCommand command)) HandleMediaCommand(command);
                 break;
@@ -437,6 +452,49 @@ internal sealed class MainForm : Form
     private void ApplyAutoPlayNext() =>
         _mpv?.SetProperty("keep-open", _settings.AutoPlayNext ? "yes" : "always");
 
+    private string? _lastSubtitleId;
+
+    /// <summary>
+    /// S: subtitles on/off. Turning them off remembers the track, so S brings the same one back;
+    /// if none was chosen yet, the first subtitle track is used.
+    /// </summary>
+    private void ToggleSubtitles()
+    {
+        if (_mpv == null || _idle) return;
+
+        var subtitleIds = new List<string>();
+        int count = int.TryParse(_mpv.GetString("track-list/count"), out int n) ? n : 0;
+        for (int i = 0; i < count; i++)
+            if (_mpv.GetString($"track-list/{i}/type") == "sub" && _mpv.GetString($"track-list/{i}/id") is string trackId)
+                subtitleIds.Add(trackId);
+
+        if (subtitleIds.Count == 0)
+        {
+            _mpv.Command("show-text", "No subtitles", "1500");
+            return;
+        }
+
+        string? current = _mpv.GetString("sid");
+        bool showing = current != null && current != "no" && current != "auto"
+            && _mpv.GetString("sub-visibility") != "no";
+
+        if (showing)
+        {
+            _lastSubtitleId = current;
+            _mpv.SetProperty("sid", "no");
+            _mpv.Command("show-text", "Subtitles off", "1500");
+        }
+        else
+        {
+            string id = _lastSubtitleId != null && subtitleIds.Contains(_lastSubtitleId)
+                ? _lastSubtitleId
+                : subtitleIds[0];
+            _mpv.SetProperty("sid", id);
+            _mpv.SetProperty("sub-visibility", "yes");
+            _mpv.Command("show-text", "Subtitles on", "1500");
+        }
+    }
+
     private void Restart()
     {
         if (_mpv == null || _idle) return;
@@ -474,12 +532,33 @@ internal sealed class MainForm : Form
     {
         if (seconds is not double s || _duration <= 0)
         {
+            _hoverSeconds = -1;
             _hoverTip.Hide();
             return;
         }
+        _hoverSeconds = s;
+        if (_settings.ShowPreviews && _previewPath != null) _thumbs.Request(s);
+        ShowHoverTip();
+    }
+
+    /// <summary>
+    /// Draws the hover label for the current hover position. Until the new preview frame arrives,
+    /// the previous one stays up, so the picture never flickers.
+    /// </summary>
+    private void ShowHoverTip()
+    {
+        if (_hoverSeconds < 0) return;
         var anchor = new Point(Cursor.Position.X, _seek.PointToScreen(Point.Empty).Y);
-        string? chapter = ChapterAt(s);
-        _hoverTip.ShowAt(chapter == null ? FormatTime(s) : $"{FormatTime(s)}  ·  {chapter}", anchor);
+        string? chapter = ChapterAt(_hoverSeconds);
+        string text = chapter == null ? FormatTime(_hoverSeconds) : $"{FormatTime(_hoverSeconds)}  ·  {chapter}";
+        _hoverTip.ShowAt(text, anchor, _settings.ShowPreviews ? _hoverImage : null);
+    }
+
+    private void OnPreviewFrame(string path, Bitmap frame)
+    {
+        if (path != _previewPath || !_settings.ShowPreviews) return;
+        _hoverImage = frame;
+        if (_hoverSeconds >= 0 && _hoverTip.Visible) ShowHoverTip();
     }
 
     // ---------- chapters ----------
@@ -841,8 +920,14 @@ internal sealed class MainForm : Form
             items.Add(new ToolStripSeparator());
             AddItem(items, "Previous file", () => PlayAdjacent(-1), shortcut: "P");
             AddItem(items, "Next file", () => PlayAdjacent(+1), shortcut: "N");
-            AddItem(items, "Take screenshot", () => _mpv?.Command("screenshot"), shortcut: "S");
+            AddItem(items, "Take screenshot", () => _mpv?.Command("screenshot"), shortcut: "Shift+S");
         }
+        AddItem(items, "Seek bar previews", () =>
+        {
+            _settings.ShowPreviews = !_settings.ShowPreviews;
+            _settings.Save();
+            if (!_settings.ShowPreviews) _hoverImage = null;
+        }, isChecked: _settings.ShowPreviews);
         AddItem(items, "Play next file automatically", () =>
         {
             _settings.AutoPlayNext = !_settings.AutoPlayNext;
@@ -1084,6 +1169,12 @@ internal sealed class MainForm : Form
                 return true;
             case Keys.B:
                 ToggleFrame();
+                return true;
+            case Keys.S:
+                ToggleSubtitles();
+                return true;
+            case Keys.Shift | Keys.S:
+                _mpv?.Command("screenshot");
                 return true;
         }
 

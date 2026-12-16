@@ -382,17 +382,18 @@ internal sealed class OverlayForm : Form
     }
 }
 
-/// <summary>Small time label that floats above the seek bar while hovering.</summary>
+/// <summary>Small label (with an optional preview frame) that floats above the seek bar while hovering.</summary>
 internal sealed class HoverTip : Form
 {
     private string _text = "";
+    private Image? _image;
 
     public HoverTip()
     {
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Color.FromArgb(36, 36, 41);
+        BackColor = Color.Black;   // pure black so it stands apart from the grey control bar
         ForeColor = Theme.Icon;
         Font = new Font("Segoe UI", 9f);
         DoubleBuffered = true;
@@ -411,21 +412,53 @@ internal sealed class HoverTip : Form
         }
     }
 
-    /// <summary>Shows the label centred horizontally on <paramref name="anchor"/>, sitting just above it.</summary>
-    public void ShowAt(string text, Point anchor)
+    private Size ImageSize =>
+        _image == null ? Size.Empty
+            : new Size(LogicalToDeviceUnits(224), LogicalToDeviceUnits(224) * _image.Height / Math.Max(1, _image.Width));
+
+    /// <summary>
+    /// Shows the label (and preview frame, if any) centred horizontally on <paramref name="anchor"/>,
+    /// sitting just above it and kept on the same screen.
+    /// </summary>
+    public void ShowAt(string text, Point anchor, Image? image = null)
     {
         _text = text;
-        Size size = TextRenderer.MeasureText(text, Font);
-        size = new Size(size.Width + LogicalToDeviceUnits(14), size.Height + LogicalToDeviceUnits(6));
-        Bounds = new Rectangle(anchor.X - size.Width / 2, anchor.Y - size.Height - LogicalToDeviceUnits(6), size.Width, size.Height);
+        _image = image;
+
+        int pad = LogicalToDeviceUnits(4);
+        Size textSize = TextRenderer.MeasureText(text, Font);
+        textSize = new Size(textSize.Width + LogicalToDeviceUnits(14), textSize.Height + LogicalToDeviceUnits(6));
+        Size imageSize = ImageSize;
+        int width = Math.Max(textSize.Width, imageSize.Width + pad * 2);
+        int height = textSize.Height + (_image == null ? 0 : imageSize.Height + pad);
+
+        var bounds = new Rectangle(anchor.X - width / 2, anchor.Y - height - LogicalToDeviceUnits(6), width, height);
+        Rectangle screen = Screen.FromPoint(anchor).Bounds;
+        bounds.X = Math.Clamp(bounds.X, screen.Left, Math.Max(screen.Left, screen.Right - width));
+        Bounds = bounds;
+
         if (!Visible) Show();
         Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        e.Graphics.Clear(BackColor);
-        TextRenderer.DrawText(e.Graphics, _text, Font, ClientRectangle, ForeColor,
+        var g = e.Graphics;
+        g.Clear(BackColor);
+
+        int textTop = 0;
+        if (_image != null)
+        {
+            int pad = LogicalToDeviceUnits(4);
+            Size size = ImageSize;
+            var dest = new Rectangle((Width - size.Width) / 2, pad, size.Width, size.Height);
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+            g.DrawImage(_image, dest);
+            textTop = dest.Bottom;
+        }
+
+        var textArea = new Rectangle(0, textTop, Width, Height - textTop);
+        TextRenderer.DrawText(g, _text, Font, textArea, ForeColor,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
     }
 }

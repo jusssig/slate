@@ -10,7 +10,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>Slate</AssemblyName>
     <!-- Shown in the About window. build-release.ps1 overrides it with -Version. -->
-    <Version>0.4.1</Version>
+    <Version>0.5.0</Version>
     <RootNamespace>Slate</RootNamespace>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationDefaultFont>Segoe UI, 9pt</ApplicationDefaultFont>
